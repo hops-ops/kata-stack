@@ -1,0 +1,57 @@
+# code: language=yaml
+#
+# Karpenter NodePool for Kata nested-virtualization nodes.
+# Defaults to Intel *7i/*8i families. Optional .metal sizes stay opt-in.
+#
+
+{{- if $state.karpenter.enabled }}
+---
+apiVersion: kubernetes.m.crossplane.io/v1alpha1
+kind: Object
+metadata:
+  name: {{ $state.name }}-nodepool
+  annotations:
+    {{ setResourceNameAnnotation "nodepool" }}
+  labels: {{ $state.labels | toJson }}
+spec:
+  managementPolicies: {{ $state.managementPolicies | toJson }}
+  forProvider:
+    manifest:
+      apiVersion: karpenter.sh/v1
+      kind: NodePool
+      metadata:
+        name: {{ $state.karpenter.nodePoolName }}
+        labels: {{ $state.labels | toJson }}
+      spec:
+        disruption:
+          {{- toYaml $state.karpenter.disruption | nindent 10 }}
+        template:
+          metadata:
+            labels:
+              {{- range $k, $v := $state.karpenter.labels }}
+              {{ $k }}: {{ $v | quote }}
+              {{- end }}
+              karpenter.sh/nodepool: {{ $state.karpenter.nodePoolName }}
+          spec:
+            nodeClassRef:
+              group: karpenter.k8s.aws
+              kind: EC2NodeClass
+              name: {{ $state.karpenter.nodeClassName }}
+            taints:
+            - key: {{ $state.karpenter.taint.key }}
+              value: {{ $state.karpenter.taint.value | quote }}
+              effect: {{ $state.karpenter.taint.effect }}
+            startupTaints:
+            - key: {{ $state.karpenter.taint.key }}
+              value: {{ $state.karpenter.taint.value | quote }}
+              effect: {{ $state.karpenter.taint.effect }}
+            requirements:
+              {{- toYaml $state.karpenter.requirements | nindent 14 }}
+        {{- if $state.karpenter.limits }}
+        limits:
+          {{- toYaml $state.karpenter.limits | nindent 10 }}
+        {{- end }}
+  providerConfigRef:
+    name: {{ $state.kubernetesProviderConfigRef.name }}
+    kind: {{ $state.kubernetesProviderConfigRef.kind }}
+{{- end }}

@@ -1,0 +1,38 @@
+apiVersion: hops.ops.com.ai/v1alpha1
+kind: KataStack
+metadata:
+  name: kata
+  namespace: default
+spec:
+  clusterName: production-cluster
+  namespace: kata-system
+  labels:
+    team: platform
+  karpenter:
+    enabled: true
+    role: production-cluster-node
+    clusterName: production-cluster
+    nodePoolName: hops-kata
+    nodeClassName: hops-kata-nested-virt
+    instanceFamilies:
+    - c8i
+    - m8i
+    - r8i
+    - c7i
+    - m7i
+    - r7i
+    includeMetal: false
+    capacityTypes:
+    - on-demand
+    limits:
+      cpu: "64"
+      memory: 256Gi
+    disruption:
+      consolidationPolicy: WhenEmptyOrUnderutilized
+      consolidateAfter: 5m
+    labels:
+      kata.hops.ops.com.ai/enabled: "true"
+    taint:
+      key: kata.hops.ops.com.ai/enabled
+      value: "true"
+      effect: NoSchedule

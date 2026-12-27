@@ -1,0 +1,91 @@
+# code: language=yaml
+#
+# Helm Release: Kata Containers kata-deploy
+#
+# Chart: oci://ghcr.io/kata-containers/kata-deploy-charts/kata-deploy
+# Kata 4.0+ defaults to runtime-rs. The chart creates RuntimeClasses unless
+# this stack is managing custom classes.
+#
+
+{{- $chartDefaults := dict
+  "deploymentMode" $state.deploymentMode
+  "k8sDistribution" $state.k8sDistribution
+  "defaultShim" $state.defaultShim
+  "runtimeClasses" (dict
+    "enabled" $state.runtimeClasses.chartEnabled
+    "createDefault" $state.runtimeClasses.createDefault
+    "defaultName" $state.runtimeClasses.defaultName
+    "overheadEnabled" $state.runtimeClasses.overheadEnabled
+  )
+}}
+
+{{- if gt (len $state.nodeSelector) 0 }}
+  {{- $_ := set $chartDefaults "nodeSelector" $state.nodeSelector }}
+{{- end }}
+{{- if gt (len $state.tolerations) 0 }}
+  {{- $_ := set $chartDefaults "tolerations" $state.tolerations }}
+{{- end }}
+{{- if gt (len $state.startupTaints) 0 }}
+  {{- $_ := set $chartDefaults "startupTaints" $state.startupTaints }}
+{{- end }}
+{{- if gt (len $state.shimValues) 0 }}
+  {{- $_ := set $chartDefaults "shims" $state.shimValues }}
+{{- end }}
+
+{{- $mergedValues := mergeOverwrite $chartDefaults ($state.values | default dict) }}
+
+---
+apiVersion: helm.m.crossplane.io/v1beta1
+kind: Release
+metadata:
+  name: {{ $state.releaseName }}
+  annotations:
+    {{ setResourceNameAnnotation "kata-deploy" }}
+  labels: {{ $state.labels | toJson }}
+spec:
+  managementPolicies: {{ $state.managementPolicies | toJson }}
+  forProvider:
+    chart:
+      name: kata-deploy
+      repository: oci://ghcr.io/kata-containers/kata-deploy-charts
+      {{- if $state.chartVersion }}
+      version: {{ $state.chartVersion | quote }}
+      {{- else }}
+      # renovate: datasource=docker depName=kata-containers/kata-deploy-charts/kata-deploy registryUrl=ghcr.io
+      version: "4.5.0"
+      {{- end }}
+    namespace: {{ $state.namespace }}
+    wait: true
+    waitTimeout: 15m
+    {{- if gt (len $state.overrideAllValues) 0 }}
+    values:
+      {{- toYaml $state.overrideAllValues | nindent 6 }}
+    {{- else }}
+    values:
+      {{- toYaml $mergedValues | nindent 6 }}
+    {{- end }}
+  rollbackLimit: 3
+  providerConfigRef:
+    name: {{ $state.helmProviderConfigRef.name }}
+    kind: {{ $state.helmProviderConfigRef.kind }}
+
+---
+apiVersion: protection.crossplane.io/v1beta1
+kind: Usage
+metadata:
+  name: {{ $state.name }}-delete-kata-before-namespace
+  annotations:
+    {{ setResourceNameAnnotation "usage-kata-namespace" }}
+  labels: {{ $state.labels | toJson }}
+spec:
+  replayDeletion: true
+  of:
+    apiVersion: kubernetes.m.crossplane.io/v1alpha1
+    kind: Object
+    resourceRef:
+      name: {{ $state.name }}-namespace
+  by:
+    apiVersion: helm.m.crossplane.io/v1beta1
+    kind: Release
+    resourceRef:
+      name: {{ $state.releaseName }}

@@ -1,0 +1,18 @@
+apiVersion: hops.ops.com.ai/v1alpha1
+kind: KataStack
+metadata:
+  name: kata
+  namespace: default
+spec:
+  clusterName: production-cluster
+  namespace: kata-system
+  labels:
+    team: platform
+  deploymentMode: job
+  defaultShim:
+    amd64: qemu-runtime-rs
+    arm64: qemu-runtime-rs
+  runtimeClasses:
+    enabled: true
+    createDefault: false
+    overheadEnabled: true
