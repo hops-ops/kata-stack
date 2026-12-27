@@ -1,0 +1,385 @@
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: katastacks.hops.ops.com.ai
+spec:
+  group: hops.ops.com.ai
+  names:
+    kind: KataStack
+    plural: katastacks
+  scope: Namespaced
+  defaultCompositeDeletePolicy: Foreground
+  versions:
+  - name: v1alpha1
+    referenceable: true
+    served: true
+    schema:
+      openAPIV3Schema:
+        description: |
+          KataStack installs Kata Containers 4.x microVM runtimes with the
+          official kata-deploy Helm chart and optionally provisions a Karpenter
+          nested-virtualization NodePool on AWS EKS.
+        type: object
+        properties:
+          spec:
+            description: KataStackSpec defines the desired state of KataStack.
+            type: object
+            properties:
+              clusterName:
+                description: Name of the target cluster. Used as the default for helmProviderConfigRef.name and kubernetesProviderConfigRef.name.
+                type: string
+              namespace:
+                description: Namespace for the kata-deploy Helm release. Defaults to kata-system.
+                type: string
+              releaseName:
+                description: Helm release name. Defaults to kata-deploy.
+                type: string
+              chartVersion:
+                description: kata-deploy Helm chart version. Defaults to 4.5.0.
+                type: string
+                minLength: 1
+              managementPolicies:
+                description: Management policies for all composed resources. Defaults to ["*"].
+                type: array
+                items:
+                  type: string
+                default:
+                - "*"
+              labels:
+                description: Custom labels applied to all managed resources.
+                type: object
+                additionalProperties:
+                  type: string
+                x-kubernetes-preserve-unknown-fields: true
+              helmProviderConfigRef:
+                description: Reference to the Helm ProviderConfig. Defaults to clusterName.
+                type: object
+                properties:
+                  name:
+                    description: Name of the Helm ProviderConfig.
+                    type: string
+                  kind:
+                    description: Kind of the ProviderConfig. Defaults to ProviderConfig.
+                    type: string
+                    enum:
+                    - ProviderConfig
+                    - ClusterProviderConfig
+              kubernetesProviderConfigRef:
+                description: Reference to the Kubernetes ProviderConfig used to apply Namespace, RuntimeClass, and Karpenter objects. Defaults to clusterName.
+                type: object
+                properties:
+                  name:
+                    description: Name of the Kubernetes ProviderConfig.
+                    type: string
+                  kind:
+                    description: Kind of the ProviderConfig. Defaults to ProviderConfig.
+                    type: string
+                    enum:
+                    - ProviderConfig
+                    - ClusterProviderConfig
+              deploymentMode:
+                description: kata-deploy install mode. Defaults to job, or daemonset when Karpenter nested-virtualization nodes are enabled so newly joined nodes receive the runtime.
+                type: string
+                enum:
+                - job
+                - daemonset
+              k8sDistribution:
+                description: Kubernetes distribution hint passed to kata-deploy. Defaults to k8s.
+                type: string
+                enum:
+                - k8s
+                - k3s
+                - rke2
+                - k0s
+                - microk8s
+              nodeSelector:
+                description: Node selector that scopes kata-deploy installation. When Karpenter is enabled and this is empty, the stack selects kata.hops.ops.com.ai/enabled=true.
+                type: object
+                additionalProperties:
+                  type: string
+                x-kubernetes-preserve-unknown-fields: true
+              tolerations:
+                description: Tolerations for kata-deploy. When Karpenter is enabled and this is empty, the stack tolerates the nested-virtualization node taint.
+                type: array
+                items:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+              startupTaints:
+                description: Startup taints kata-deploy removes after a node is Kata-ready. When Karpenter is enabled and this is empty, the stack uses kata.hops.ops.com.ai/enabled:NoSchedule.
+                type: array
+                items:
+                  type: string
+              shims:
+                description: Kata shim selection. Omit to keep the chart defaults, which enable qemu, qemu-runtime-rs, clh, clh-runtime-rs, and dragonball.
+                type: object
+                properties:
+                  disableAll:
+                    description: Disable every shim before applying enabled. Implied when enabled is a non-empty list.
+                    type: boolean
+                  enabled:
+                    description: Shim names to enable, for example qemu-runtime-rs, clh-runtime-rs, dragonball, qemu, or clh.
+                    type: array
+                    items:
+                      type: string
+                      enum:
+                      - qemu
+                      - qemu-runtime-rs
+                      - clh
+                      - clh-runtime-rs
+                      - dragonball
+                      - clh-azure
+                      - clh-azure-runtime-rs
+                      - openvmm-azure-runtime-rs
+              defaultShim:
+                description: Default shim per architecture. Kata 4.0+ defaults to qemu-runtime-rs.
+                type: object
+                properties:
+                  amd64:
+                    type: string
+                  arm64:
+                    type: string
+                  s390x:
+                    type: string
+                  ppc64le:
+                    type: string
+              runtimeClasses:
+                description: RuntimeClass ownership. The chart creates one class per enabled shim unless custom classes are supplied.
+                type: object
+                properties:
+                  enabled:
+                    description: Let kata-deploy create RuntimeClasses. Defaults to true. Forced false when custom classes are set.
+                    type: boolean
+                    default: true
+                  createDefault:
+                    description: Create the chart default RuntimeClass named defaultName. Defaults to false.
+                    type: boolean
+                    default: false
+                  defaultName:
+                    description: Name of the chart default RuntimeClass. Defaults to kata.
+                    type: string
+                  overheadEnabled:
+                    description: Enable RuntimeClass overhead. Defaults to true.
+                    type: boolean
+                    default: true
+                  custom:
+                    description: RuntimeClasses managed by this stack. When non-empty, kata-deploy RuntimeClass creation is disabled to avoid conflicts.
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                        handler:
+                          type: string
+                        overhead:
+                          type: object
+                          x-kubernetes-preserve-unknown-fields: true
+                        scheduling:
+                          type: object
+                          x-kubernetes-preserve-unknown-fields: true
+                      required:
+                      - name
+                      - handler
+              values:
+                description: kata-deploy Helm values merged on top of stack defaults.
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+              overrideAllValues:
+                description: kata-deploy Helm values that replace all stack defaults.
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+              karpenter:
+                description: |
+                  Optional AWS EKS Karpenter nested-virtualization capacity.
+                  Disabled by default. Requires self-managed OSS Karpenter v1.13+
+                  with EC2NodeClass cpuOptions.nestedVirtualization. EKS Auto Mode
+                  is not supported.
+                type: object
+                properties:
+                  enabled:
+                    description: Compose the nested-virtualization EC2NodeClass and NodePool. Defaults to false.
+                    type: boolean
+                    default: false
+                  role:
+                    description: IAM node role name used by the EC2NodeClass. Required when Karpenter is enabled.
+                    type: string
+                  clusterName:
+                    description: Cluster name used for Karpenter discovery tags. Defaults to spec.clusterName.
+                    type: string
+                  nodePoolName:
+                    description: NodePool name. Defaults to hops-kata.
+                    type: string
+                  nodeClassName:
+                    description: EC2NodeClass name. Defaults to hops-kata-nested-virt.
+                    type: string
+                  amiFamily:
+                    description: EC2NodeClass amiFamily. Defaults to AL2023.
+                    type: string
+                  amiSelectorTerms:
+                    description: EC2NodeClass amiSelectorTerms. Defaults to alias al2023@latest.
+                    type: array
+                    items:
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
+                  subnetSelectorTerms:
+                    description: EC2NodeClass subnetSelectorTerms. Defaults to karpenter.sh/discovery=<clusterName>.
+                    type: array
+                    items:
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
+                  securityGroupSelectorTerms:
+                    description: EC2NodeClass securityGroupSelectorTerms. Defaults to karpenter.sh/discovery=<clusterName>.
+                    type: array
+                    items:
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
+                  nestedVirtualization:
+                    description: EC2NodeClass cpuOptions.nestedVirtualization. Defaults to enabled.
+                    type: string
+                    enum:
+                    - enabled
+                    - disabled
+                    default: enabled
+                  instanceFamilies:
+                    description: Intel nested-virtualization families. Defaults to c8i, m8i, r8i, c7i, m7i, r7i.
+                    type: array
+                    items:
+                      type: string
+                  includeMetal:
+                    description: Allow .metal instance sizes. Defaults to false.
+                    type: boolean
+                    default: false
+                  capacityTypes:
+                    description: Karpenter capacity types. Defaults to ["on-demand"].
+                    type: array
+                    items:
+                      type: string
+                  architecture:
+                    description: Node architecture. Defaults to amd64.
+                    type: string
+                    enum:
+                    - amd64
+                    default: amd64
+                  minCPU:
+                    description: Minimum instance vCPU count. Defaults to 2.
+                    type: integer
+                    default: 2
+                  limits:
+                    description: NodePool resource limits.
+                    type: object
+                    properties:
+                      cpu:
+                        type: string
+                      memory:
+                        type: string
+                  disruption:
+                    description: Karpenter disruption policy.
+                    type: object
+                    properties:
+                      consolidationPolicy:
+                        type: string
+                        enum:
+                        - WhenEmpty
+                        - WhenEmptyOrUnderutilized
+                      consolidateAfter:
+                        type: string
+                  labels:
+                    description: Extra labels applied to nested-virtualization nodes.
+                    type: object
+                    additionalProperties:
+                      type: string
+                    x-kubernetes-preserve-unknown-fields: true
+                  taint:
+                    description: Taint applied to nested-virtualization nodes.
+                    type: object
+                    properties:
+                      key:
+                        type: string
+                      value:
+                        type: string
+                      effect:
+                        type: string
+                        enum:
+                        - NoSchedule
+                        - PreferNoSchedule
+                        - NoExecute
+                  requirements:
+                    description: Complete replacement for the default Karpenter requirements.
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        key:
+                          type: string
+                        operator:
+                          type: string
+                          enum:
+                          - In
+                          - NotIn
+                          - Exists
+                          - DoesNotExist
+                          - Gt
+                          - Lt
+                          - Gte
+                          - Lte
+                        values:
+                          type: array
+                          items:
+                            type: string
+                      required:
+                      - key
+                      - operator
+                  tags:
+                    description: Extra tags applied to launched EC2 instances.
+                    type: object
+                    additionalProperties:
+                      type: string
+                    x-kubernetes-preserve-unknown-fields: true
+            required:
+            - clusterName
+            x-kubernetes-validations:
+            - rule: "!has(self.karpenter) || !has(self.karpenter.enabled) || !self.karpenter.enabled || (has(self.karpenter.role) && self.karpenter.role != '')"
+              message: spec.karpenter.role is required when karpenter is enabled
+          status:
+            description: KataStackStatus defines the observed state.
+            type: object
+            properties:
+              ready:
+                description: True when kata-deploy and any composed Karpenter resources are Ready.
+                type: boolean
+              namespace:
+                description: Namespace of the kata-deploy Helm release.
+                type: string
+              releaseName:
+                description: Helm release name.
+                type: string
+              chartVersion:
+                description: Deployed kata-deploy Helm chart version.
+                type: string
+              deploymentMode:
+                description: Effective kata-deploy deployment mode.
+                type: string
+              defaultShim:
+                description: Effective default shim for amd64.
+                type: string
+              runtimeClassesManagedBy:
+                description: Whether RuntimeClasses are created by kata-deploy or by this stack.
+                type: string
+              nodePoolName:
+                description: Karpenter NodePool name when composed.
+                type: string
+              nodeClassName:
+                description: EC2NodeClass name when composed.
+                type: string
+              kata:
+                description: Observed kata-deploy Helm release.
+                type: object
+                properties:
+                  ready:
+                    type: boolean
+                  namespace:
+                    type: string
+                  releaseName:
+                    type: string
+        required:
+        - spec

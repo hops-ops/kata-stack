@@ -1,0 +1,36 @@
+apiVersion: hops.ops.com.ai/v1alpha1
+kind: KataStack
+metadata:
+  name: kata
+  namespace: default
+spec:
+  clusterName: production-cluster
+  namespace: kata-system
+  defaultShim:
+    amd64: clh-runtime-rs
+  shims:
+    enabled:
+    - clh-runtime-rs
+    - qemu-runtime-rs
+    - dragonball
+  runtimeClasses:
+    custom:
+    - name: kata-clh-runtime-rs
+      handler: kata-clh-runtime-rs
+      overhead:
+        podFixed:
+          memory: "160Mi"
+          cpu: "250m"
+      scheduling:
+        nodeSelector:
+          kata.hops.ops.com.ai/enabled: "true"
+          kubernetes.io/arch: amd64
+    - name: kata-qemu-runtime-rs
+      handler: kata-qemu-runtime-rs
+      overhead:
+        podFixed:
+          memory: "160Mi"
+  values:
+    imagePullPolicy: IfNotPresent
+    monitor:
+      enabled: false

@@ -1,0 +1,97 @@
+# code: language=yaml
+#
+# Compute status + observed slices from composed resources.
+#
+# Helm sticky signal: atProvider.revision > 0 (installed at least once).
+#
+
+{{- $observed := $.observed.resources | default dict }}
+
+{{- $helmObs := get $observed "kata-deploy" | default dict }}
+{{- $helmResource := $helmObs.resource | default dict }}
+{{- $helmStatus := $helmResource.status | default dict }}
+{{- $helmAt := $helmStatus.atProvider | default dict }}
+{{- $helmReady := false }}
+{{- range $cond := ($helmStatus.conditions | default list) }}
+  {{- if and (eq $cond.type "Ready") (eq $cond.status "True") }}
+    {{- $helmReady = true }}
+  {{- end }}
+{{- end }}
+{{- $helmRevision := $helmAt.revision | default 0 | int }}
+{{- $helmExists := gt $helmRevision 0 }}
+{{- $helmVersion := $helmAt.version | default $state.chartVersion }}
+
+{{- $checkReady := dict }}
+{{- range $key := list "namespace" "ec2nodeclass" "nodepool" }}
+  {{- $entry := get $observed $key | default dict }}
+  {{- $resource := $entry.resource | default dict }}
+  {{- $status := $resource.status | default dict }}
+  {{- $ready := false }}
+  {{- range ($status.conditions | default list) }}
+    {{- if and (eq .type "Ready") (eq .status "True") }}
+      {{- $ready = true }}
+    {{- end }}
+  {{- end }}
+  {{- $checkReady = set $checkReady $key $ready }}
+{{- end }}
+
+{{- $customReady := true }}
+{{- range $rc := $state.runtimeClasses.custom }}
+  {{- $key := printf "runtimeclass-%s" $rc.name }}
+  {{- $entry := get $observed $key | default dict }}
+  {{- $resource := $entry.resource | default dict }}
+  {{- $status := $resource.status | default dict }}
+  {{- $ready := false }}
+  {{- range ($status.conditions | default list) }}
+    {{- if and (eq .type "Ready") (eq .status "True") }}
+      {{- $ready = true }}
+    {{- end }}
+  {{- end }}
+  {{- if not $ready }}
+    {{- $customReady = false }}
+  {{- end }}
+{{- end }}
+
+{{- $state = set $state "observed" (dict
+  "kata" (dict
+    "ready" $helmReady
+    "exists" $helmExists
+    "revision" $helmRevision
+    "version" $helmVersion
+  )
+  "namespace" (dict "ready" (get $checkReady "namespace"))
+  "nodeClass" (dict "ready" (get $checkReady "ec2nodeclass"))
+  "nodePool" (dict "ready" (get $checkReady "nodepool"))
+  "customRuntimeClassesReady" $customReady
+) }}
+
+{{- $ready := and
+  $helmReady
+  $state.observed.namespace.ready
+  (or (not $state.karpenter.enabled) $state.observed.nodeClass.ready)
+  (or (not $state.karpenter.enabled) $state.observed.nodePool.ready)
+  (or (eq (len $state.runtimeClasses.custom) 0) $customReady)
+}}
+
+{{- $status := dict
+  "ready" $ready
+  "namespace" $state.namespace
+  "releaseName" $state.releaseName
+  "chartVersion" $helmVersion
+  "deploymentMode" $state.deploymentMode
+  "defaultShim" $state.defaultShim.amd64
+  "runtimeClassesManagedBy" $state.runtimeClasses.managedBy
+  "kata" (dict
+    "ready" $helmReady
+    "namespace" $state.namespace
+    "releaseName" $state.releaseName
+  )
+}}
+{{- if $state.karpenter.enabled }}
+  {{- $status = mergeOverwrite $status (dict
+    "nodePoolName" $state.karpenter.nodePoolName
+    "nodeClassName" $state.karpenter.nodeClassName
+  ) }}
+{{- end }}
+
+{{- $state = set $state "status" $status }}

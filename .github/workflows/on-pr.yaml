@@ -1,0 +1,55 @@
+name: on-pr
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - labeled
+      - opened
+      - reopened
+      - synchronize
+    paths:
+      - 'renovate.json'
+      - '.github/workflows/**'
+      - 'apis/**'
+      - 'examples/**'
+      - 'tests/**'
+      - 'functions/**'
+      - 'upbound.yaml'
+
+permissions:
+  packages: write
+  contents: write
+  issues: write
+  pull-requests: write
+  id-token: write
+
+jobs:
+  validate:
+    uses: hops-ops/workflows-crossplane/.github/workflows/validate.yaml@v3.2.0
+    with:
+      examples: |
+        [
+          { "example": "examples/katastacks/minimal.yaml" },
+          { "example": "examples/katastacks/standard.yaml" },
+          { "example": "examples/katastacks/eks-karpenter.yaml" },
+          { "example": "examples/katastacks/custom-shims.yaml" }
+        ]
+      api_path: apis/katastacks
+      error_on_missing_schemas: true
+
+  test:
+    uses: hops-ops/workflows-crossplane/.github/workflows/test.yaml@v3.2.0
+
+  e2e:
+    uses: hops-ops/workflows-crossplane/.github/workflows/e2e.yaml@v3.2.0
+
+  publish:
+    needs:
+      - validate
+      - test
+    uses: hops-ops/workflows-crossplane/.github/workflows/publish.yaml@v3.2.0
+    secrets: inherit
+    with:
+      tag: pr-${{ github.event.pull_request.number }}-${{ github.sha }}
