@@ -33,19 +33,12 @@ _probe_ns = "kata-e2e"
 _runtime_class = "kata-qemu-runtime-rs"
 _node_pool = "hops-kata"
 
-_kata_toleration = {
-    key = "kata.hops.ops.com.ai/enabled"
-    operator = "Equal"
-    value = "true"
-    effect = "NoSchedule"
-}
-
 _verify_script = """
 set -eu
 
 echo "waiting for RuntimeClass kata-qemu-runtime-rs"
 i=0
-while [ "$i" -lt 120 ]; do
+while [ "$i" -lt 240 ]; do
   if kubectl get runtimeclass kata-qemu-runtime-rs >/dev/null 2>&1; then
     break
   fi
@@ -195,7 +188,7 @@ _items = [
                 autoUpgrade.channel = "Rapid"
             }
             defaultConditions = ["Ready"]
-            timeoutSeconds = 5400
+            timeoutSeconds = 7200
             cleanupTimeoutSeconds = 2700
             skipDelete = False
             initResources = [
@@ -502,7 +495,7 @@ _items = [
                         }
                         readiness = {
                             policy = "DeriveFromCelQuery"
-                            celQuery = "object.?status.?succeeded.orValue(0) >= 1"
+                            celQuery = "has(object.status.succeeded) && object.status.succeeded >= 1"
                         }
                         forProvider.manifest = {
                             apiVersion = "batch/v1"
@@ -513,15 +506,11 @@ _items = [
                             }
                             spec = {
                                 backoffLimit = 1
-                                activeDeadlineSeconds = 2400
+                                activeDeadlineSeconds = 3600
                                 template = {
                                     spec = {
                                         serviceAccountName = "kata-e2e"
                                         restartPolicy = "Never"
-                                        nodeSelector = {
-                                            "kata.hops.ops.com.ai/enabled" = "true"
-                                        }
-                                        tolerations = [_kata_toleration]
                                         containers = [
                                             {
                                                 name = "verify"

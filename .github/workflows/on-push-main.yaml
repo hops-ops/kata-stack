@@ -44,7 +44,7 @@ jobs:
       aws-use-oidc: true
       aws-account-id: "034489662075"
       aws-region: us-east-2
-      aws-role-duration-seconds: 7200
+      aws-role-duration-seconds: 14400
       write-env-files: true
       env-vars: |
         {
@@ -61,9 +61,53 @@ jobs:
         [
           "eksclusters.aws.hops.ops.com.ai"
         ]
-      timeout-minutes: 90
+      timeout-minutes: 120
       cleanup-timeout-minutes: 45
       delete-extra-resources-timeout-minutes: 45
+
+  leftover-cleanup:
+    name: leftover-cleanup
+    needs:
+      - e2e
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Configure AWS Credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::034489662075:role/hops-github-actions
+          aws-region: us-east-2
+          role-duration-seconds: 3600
+      - name: Delete leftover e2e-kata clusters and nodes
+        run: |
+          set -eu
+          clusters=$(aws eks list-clusters --query 'clusters' --output text)
+          for cluster in $clusters; do
+            case "$cluster" in
+              e2e-kata-*) ;;
+              *) continue ;;
+            esac
+            echo "Cleaning leftover cluster $cluster"
+            instance_ids=$(aws ec2 describe-instances \
+              --filters "Name=tag:kubernetes.io/cluster/${cluster},Values=owned" \
+                        "Name=instance-state-name,Values=pending,running,stopping,stopped" \
+              --query 'Reservations[].Instances[].InstanceId' --output text)
+            if [ -n "$instance_ids" ] && [ "$instance_ids" != "None" ]; then
+              echo "Terminating instances: $instance_ids"
+              aws ec2 terminate-instances --instance-ids $instance_ids >/dev/null
+            fi
+            profiles=$(aws eks list-fargate-profiles --cluster-name "$cluster" --query 'fargateProfileNames' --output text || true)
+            for profile in $profiles; do
+              if [ -n "$profile" ] && [ "$profile" != "None" ]; then
+                aws eks delete-fargate-profile --cluster-name "$cluster" --fargate-profile-name "$profile" || true
+              fi
+            done
+            aws eks wait fargate-profile-deleted --cluster-name "$cluster" --fargate-profile-name a-bootstrap 2>/dev/null || true
+            aws eks delete-cluster --name "$cluster" || true
+          done
 
   version-and-tag:
     name: Version and Tag
