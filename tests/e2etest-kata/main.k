@@ -147,7 +147,7 @@ kubectl describe pod kata-microvm-probe -n kata-e2e || true
 kubectl logs kata-microvm-probe -n kata-e2e || true
 
 if [ "$PHASE" != "Succeeded" ]; then
-  echo "FAIL: Kata probe pod did not complete successfully (phase=${PHASE})"
+  echo "FAIL: Kata probe pod did not complete successfully (phase=$PHASE)"
   kubectl get pods -n kata-system -o wide || true
   kubectl get ds,jobs -n kata-system || true
   kubectl get events -n kata-e2e --sort-by=.lastTimestamp || true
@@ -184,7 +184,7 @@ case "$GUEST_KERNEL" in
 esac
 
 echo "PASS: Kata microVM isolation confirmed"
-echo "EVIDENCE host=${HOST_KERNEL} guest=${GUEST_KERNEL} runtimeClass=${RUNTIME_CLASS} node=${POD_NODE} pool=${NODE_POOL} instance=${INSTANCE_TYPE}"
+echo "EVIDENCE host=$HOST_KERNEL guest=$GUEST_KERNEL runtimeClass=$RUNTIME_CLASS node=$POD_NODE pool=$NODE_POOL instance=$INSTANCE_TYPE"
 """
 
 _items = [
