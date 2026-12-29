@@ -103,6 +103,13 @@ while [ "$i" -lt 360 ]; do
   if [ "$PHASE" = "Succeeded" ] || [ "$PHASE" = "Failed" ]; then
     break
   fi
+  if [ $((i % 12)) -eq 0 ]; then
+    echo "probe phase=$PHASE"
+    kubectl get runtimeclass kata-qemu-runtime-rs -o jsonpath='{.scheduling}' || true
+    echo
+    kubectl get nodes -L kata-deploy.katacontainers.io/default,katacontainers.io/kata-runtime,kata.hops.ops.com.ai/enabled,karpenter.sh/nodepool || true
+    kubectl get events -n kata-e2e --sort-by=.lastTimestamp | tail -n 20 || true
+  fi
   i=$((i + 1))
   sleep 5
 done

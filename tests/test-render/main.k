@@ -92,6 +92,7 @@ _items = [
                             metadata.labels = {
                                 "kata.hops.ops.com.ai/enabled" = "true"
                                 "katacontainers.io/kata-runtime" = "true"
+                                "kata-deploy.katacontainers.io/default" = "true"
                             }
                             spec.nodeClassRef = {
                                 group = "karpenter.k8s.aws"
