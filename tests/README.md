@@ -12,9 +12,10 @@ make test
 
 ## E2E Tests (e2etest-kata)
 
-Kubernetes-only install of KataStack with Karpenter disabled. Nested
-virtualization is not required for the Helm release to become Ready on a
-cluster that can schedule privileged kata-deploy pods.
+Creates an EKS cluster with OSS Karpenter, installs KataStack with nested-virt
+nodes enabled, and proves a `kata-qemu-runtime-rs` pod boots in a Kata microVM.
+The verification Job fails if Karpenter does not provision a `hops-kata` node
+or if the guest kernel (`uname -r`) matches the host node kernel.
 
 ```bash
 make e2e

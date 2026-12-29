@@ -99,14 +99,24 @@ spec:
 
 When Karpenter is enabled the stack:
 
-- labels nodes `kata.hops.ops.com.ai/enabled=true`
+- labels nodes `kata.hops.ops.com.ai/enabled=true` and
+  `katacontainers.io/kata-runtime=true` so Karpenter can satisfy Kata
+  RuntimeClass scheduling
 - taints them `NoSchedule` and sets the same key as a Karpenter `startupTaint`
+- loads `kvm` / `kvm_intel` with default EC2NodeClass userData so `/dev/kvm`
+  exists on AL2023 nested-virt nodes
 - scopes kata-deploy with that node selector and toleration
 - defaults `deploymentMode` to `daemonset` so nodes that join after the Helm
   release still receive the runtime
 
 `spec.karpenter.role` is required. Subnet and security-group discovery default
-to the tag `karpenter.sh/discovery=<clusterName>`.
+to the tag `karpenter.sh/discovery=<clusterName>`. [`aws-eks-cluster`](https://github.com/hops-ops/aws-eks-cluster)
+selects subnets by ID on its own `EC2NodeClass` objects and does not apply that
+discovery tag, so set `spec.karpenter.subnetSelectorTerms` and
+`spec.karpenter.securityGroupSelectorTerms` when targeting those clusters.
+
+Workloads that use a Kata RuntimeClass must tolerate the nested-virt node
+taint (`kata.hops.ops.com.ai/enabled=true:NoSchedule` by default).
 
 ## Overrides
 
@@ -152,6 +162,27 @@ status:
 make render
 make validate
 make test
+```
+
+## E2E
+
+CI creates a real EKS cluster with [`aws-eks-cluster`](https://github.com/hops-ops/aws-eks-cluster)
+`v0.10.1` and self-managed OSS Karpenter, applies KataStack with
+`karpenter.enabled: true`, and waits for a verification Job. That Job:
+
+1. Waits until Karpenter provisions a nested-virt node from NodePool `hops-kata`
+   (Intel `*7i` / `*8i`, `cpuOptions.nestedVirtualization: enabled`).
+2. Starts a pod with `runtimeClassName: kata-qemu-runtime-rs`.
+3. Requires the pod to complete.
+4. Compares the guest `uname -r` to the host node's `status.nodeInfo.kernelVersion`.
+
+The test fails if the pod never schedules, if Karpenter does not create the
+nested-virt node, or if the guest kernel matches the host kernel (the runc
+fallback case). Kata guest kernels are distinct from the AL2023 host kernel;
+that difference is the microVM isolation evidence.
+
+```bash
+make e2e
 ```
 
 ## License

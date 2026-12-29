@@ -17,6 +17,7 @@ on:
       - 'tests/**'
       - 'functions/**'
       - 'upbound.yaml'
+      - 'README.md'
 
 permissions:
   packages: write
@@ -44,11 +45,37 @@ jobs:
 
   e2e:
     uses: hops-ops/workflows-crossplane/.github/workflows/e2e.yaml@v3.2.0
+    with:
+      aws: true
+      aws-use-oidc: true
+      aws-account-id: "034489662075"
+      aws-region: us-east-2
+      aws-role-duration-seconds: 7200
+      write-env-files: true
+      env-vars: |
+        {
+          "ADMIN_ROLE_ARN": "${{ vars.ADMIN_ROLE_ARN || 'arn:aws:iam::034489662075:role/aws-reserved/sso.amazonaws.com/us-east-2/AWSReservedSSO_AdminAccess_e8d960044a7864f6' }}",
+          "PRIVATE_SUBNET_ID_A": "${{ vars.PRIVATE_SUBNET_ID_A || 'subnet-0ba2f584c25e9435d' }}",
+          "PRIVATE_SUBNET_ID_B": "${{ vars.PRIVATE_SUBNET_ID_B || 'subnet-02e4d512f8859e684' }}"
+        }
+      debug-resource-types: |
+        [
+          "katastacks.hops.ops.com.ai",
+          "eksclusters.aws.hops.ops.com.ai"
+        ]
+      delete-extra-resources: |
+        [
+          "eksclusters.aws.hops.ops.com.ai"
+        ]
+      timeout-minutes: 90
+      cleanup-timeout-minutes: 45
+      delete-extra-resources-timeout-minutes: 45
 
   publish:
     needs:
       - validate
       - test
+      - e2e
     uses: hops-ops/workflows-crossplane/.github/workflows/publish.yaml@v3.2.0
     secrets: inherit
     with:

@@ -3,7 +3,6 @@ import models.io.upbound.dev.meta.v1alpha1 as metav1alpha1
 # ==============================================================================
 # Unit tests for KataStack XRD
 # ==============================================================================
-
 _items = [
     # ==========================================================================
     # Test 1: minimal claim renders kata-deploy with runtime-rs defaults and
@@ -56,7 +55,6 @@ _items = [
             ]
         }
     }
-
     # ==========================================================================
     # Test 2: EKS Karpenter nested-virt example composes EC2NodeClass + NodePool
     # and scopes kata-deploy to the nested-virt nodes.
@@ -90,10 +88,16 @@ _items = [
                     spec.forProvider.manifest = {
                         kind = "NodePool"
                         metadata.name = "hops-kata"
-                        spec.template.spec.nodeClassRef = {
-                            group = "karpenter.k8s.aws"
-                            kind = "EC2NodeClass"
-                            name = "hops-kata-nested-virt"
+                        spec.template = {
+                            metadata.labels = {
+                                "kata.hops.ops.com.ai/enabled" = "true"
+                                "katacontainers.io/kata-runtime" = "true"
+                            }
+                            spec.nodeClassRef = {
+                                group = "karpenter.k8s.aws"
+                                kind = "EC2NodeClass"
+                                name = "hops-kata-nested-virt"
+                            }
                         }
                     }
                 }
@@ -111,7 +115,6 @@ _items = [
             ]
         }
     }
-
     # ==========================================================================
     # Test 3: custom shims disable the unused runtimes and keep runtime-rs.
     # ==========================================================================
@@ -159,7 +162,6 @@ _items = [
             ]
         }
     }
-
     # ==========================================================================
     # Test 4: Helm values merge keeps runtime-rs defaults when callers add keys.
     # ==========================================================================
@@ -192,7 +194,6 @@ _items = [
             ]
         }
     }
-
     # ==========================================================================
     # Test 5: includeMetal drops the metal size exclusion.
     # ==========================================================================
@@ -232,7 +233,6 @@ _items = [
             ]
         }
     }
-
     # ==========================================================================
     # Test 6: provider config refs default to clusterName.
     # ==========================================================================

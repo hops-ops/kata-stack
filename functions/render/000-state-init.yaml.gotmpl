@@ -86,7 +86,10 @@
 }}
 {{- $nodeLabels := mergeOverwrite (dict
   "kata.hops.ops.com.ai/enabled" "true"
+  "katacontainers.io/kata-runtime" "true"
 ) ($karpenterSpec.labels | default dict) }}
+{{- $defaultUserData := "MIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=\"HOPSKATA\"\n\n--HOPSKATA\nContent-Type: text/x-shellscript; charset=\"us-ascii\"\n\n#!/bin/bash\nset -euxo pipefail\nmodprobe kvm || true\nmodprobe kvm_intel || true\ncat >/etc/modules-load.d/kata-kvm.conf <<'EOF'\nkvm\nkvm_intel\nEOF\n\n--HOPSKATA--\n" }}
+{{- $userData := $karpenterSpec.userData | default $defaultUserData }}
 {{- $discoveryTags := dict "karpenter.sh/discovery" $karpenterClusterName }}
 {{- $amiSelectorTerms := $karpenterSpec.amiSelectorTerms | default (list (dict "alias" "al2023@latest")) }}
 {{- $subnetSelectorTerms := $karpenterSpec.subnetSelectorTerms | default (list (dict "tags" $discoveryTags)) }}
@@ -98,6 +101,7 @@
   "nodePoolName" ($karpenterSpec.nodePoolName | default "hops-kata")
   "nodeClassName" ($karpenterSpec.nodeClassName | default "hops-kata-nested-virt")
   "amiFamily" ($karpenterSpec.amiFamily | default "AL2023")
+  "userData" $userData
   "amiSelectorTerms" $amiSelectorTerms
   "subnetSelectorTerms" $subnetSelectorTerms
   "securityGroupSelectorTerms" $securityGroupSelectorTerms

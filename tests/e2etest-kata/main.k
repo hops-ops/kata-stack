@@ -1,19 +1,191 @@
+import base64
+import file
 import datetime
 import math
 import models.io.upbound.dev.meta.v1alpha1 as metav1alpha1
 
 # ==============================================================================
-# E2E Test for KataStack (Kubernetes-only)
+# E2E Test for KataStack
 #
-# Installs kata-deploy without Karpenter nested-virt capacity. The control
-# plane used by `up test --e2e` must be able to schedule privileged
-# kata-deploy pods. Karpenter resources stay off so the test does not need AWS.
+# Stands up hops-ops/aws-eks-cluster (OSS Karpenter on Fargate), applies
+# KataStack with nested-virtualization nodes enabled, then proves a pod with
+# runtimeClassName kata-qemu-runtime-rs boots inside a Kata microVM.
+#
+# The verification Job fails if the guest kernel matches the host node kernel,
+# which is what happens when the runtime falls back to runc.
 #
 # Run: make e2e
 # ==============================================================================
+_creds = file.read("secrets/aws-creds")
+_base64_creds = base64.encode(_creds)
+_region = file.read("env/AWS_REGION").strip()
+_account_id = file.read("env/AWS_ACCOUNT_ID").strip()
+_admin_role_arn = file.read("env/ADMIN_ROLE_ARN").strip()
+_private_subnet_ids = [
+    file.read("env/PRIVATE_SUBNET_ID_A").strip()
+    file.read("env/PRIVATE_SUBNET_ID_B").strip()
+]
 
 _now = str(int(math.floor(datetime.ticks())))
 _test_name = "e2e-kata-" + _now
+_namespace = "default"
+_probe_ns = "kata-e2e"
+_runtime_class = "kata-qemu-runtime-rs"
+_node_pool = "hops-kata"
+
+_kata_toleration = {
+    key = "kata.hops.ops.com.ai/enabled"
+    operator = "Equal"
+    value = "true"
+    effect = "NoSchedule"
+}
+
+_verify_script = """
+set -eu
+
+echo "waiting for RuntimeClass kata-qemu-runtime-rs"
+i=0
+while [ "$i" -lt 120 ]; do
+  if kubectl get runtimeclass kata-qemu-runtime-rs >/dev/null 2>&1; then
+    break
+  fi
+  i=$((i + 1))
+  sleep 5
+done
+kubectl get runtimeclass kata-qemu-runtime-rs
+
+echo "waiting for nested-virt node from NodePool hops-kata"
+i=0
+NODE=""
+while [ "$i" -lt 180 ]; do
+  NODE=$(kubectl get nodes -l karpenter.sh/nodepool=hops-kata -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+  if [ -n "$NODE" ]; then
+    READY=$(kubectl get node "$NODE" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
+    if [ "$READY" = "True" ]; then
+      break
+    fi
+  fi
+  i=$((i + 1))
+  sleep 5
+done
+if [ -z "$NODE" ]; then
+  echo "FAIL: Karpenter did not provision a hops-kata nested-virt node"
+  kubectl get nodes -o wide || true
+  kubectl get nodepool,ec2nodeclass || true
+  kubectl describe nodepool hops-kata || true
+  exit 1
+fi
+
+HOST_KERNEL=$(kubectl get node "$NODE" -o jsonpath='{.status.nodeInfo.kernelVersion}')
+NODE_POOL=$(kubectl get node "$NODE" -o jsonpath='{.metadata.labels.karpenter\\.sh/nodepool}')
+INSTANCE_TYPE=$(kubectl get node "$NODE" -o jsonpath='{.metadata.labels.node\\.kubernetes\\.io/instance-type}')
+echo "HOST_NODE=$NODE"
+echo "HOST_KERNEL=$HOST_KERNEL"
+echo "NODE_POOL=$NODE_POOL"
+echo "INSTANCE_TYPE=$INSTANCE_TYPE"
+
+if [ "$NODE_POOL" != "hops-kata" ]; then
+  echo "FAIL: probe node is not from the Kata nested-virt NodePool"
+  exit 1
+fi
+
+echo "creating Kata microVM probe pod"
+kubectl delete pod kata-microvm-probe -n kata-e2e --ignore-not-found --wait=true >/dev/null 2>&1 || true
+cat <<'EOF' | kubectl apply -f -
+apiVersion: v1
+kind: Pod
+metadata:
+  name: kata-microvm-probe
+  namespace: kata-e2e
+  labels:
+    app: kata-microvm-probe
+spec:
+  restartPolicy: Never
+  runtimeClassName: kata-qemu-runtime-rs
+  nodeSelector:
+    kata.hops.ops.com.ai/enabled: "true"
+  tolerations:
+  - key: kata.hops.ops.com.ai/enabled
+    operator: Equal
+    value: "true"
+    effect: NoSchedule
+  containers:
+  - name: probe
+    image: docker.io/library/busybox:1.37.0
+    imagePullPolicy: IfNotPresent
+    command:
+    - sh
+    - -c
+    - |
+      set -eu
+      echo "GUEST_UNAME=$(uname -a)"
+      echo "GUEST_KERNEL=$(uname -r)"
+      echo "GUEST_VERSION=$(cat /proc/version)"
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 256Mi
+EOF
+
+echo "waiting for Kata probe pod to complete"
+i=0
+PHASE=""
+while [ "$i" -lt 240 ]; do
+  PHASE=$(kubectl get pod kata-microvm-probe -n kata-e2e -o jsonpath='{.status.phase}' 2>/dev/null || true)
+  if [ "$PHASE" = "Succeeded" ] || [ "$PHASE" = "Failed" ]; then
+    break
+  fi
+  i=$((i + 1))
+  sleep 5
+done
+
+kubectl get pod kata-microvm-probe -n kata-e2e -o wide || true
+kubectl describe pod kata-microvm-probe -n kata-e2e || true
+kubectl logs kata-microvm-probe -n kata-e2e || true
+
+if [ "$PHASE" != "Succeeded" ]; then
+  echo "FAIL: Kata probe pod did not complete successfully (phase=${PHASE})"
+  kubectl get pods -n kata-system -o wide || true
+  kubectl get ds,jobs -n kata-system || true
+  kubectl get events -n kata-e2e --sort-by=.lastTimestamp || true
+  exit 1
+fi
+
+RUNTIME_CLASS=$(kubectl get pod kata-microvm-probe -n kata-e2e -o jsonpath='{.spec.runtimeClassName}')
+POD_NODE=$(kubectl get pod kata-microvm-probe -n kata-e2e -o jsonpath='{.spec.nodeName}')
+GUEST_KERNEL=$(kubectl logs kata-microvm-probe -n kata-e2e | sed -n 's/^GUEST_KERNEL=//p' | tail -n 1)
+HOST_KERNEL=$(kubectl get node "$POD_NODE" -o jsonpath='{.status.nodeInfo.kernelVersion}')
+
+echo "RUNTIME_CLASS=$RUNTIME_CLASS"
+echo "POD_NODE=$POD_NODE"
+echo "HOST_KERNEL=$HOST_KERNEL"
+echo "GUEST_KERNEL=$GUEST_KERNEL"
+
+if [ "$RUNTIME_CLASS" != "kata-qemu-runtime-rs" ]; then
+  echo "FAIL: probe pod runtimeClassName is not kata-qemu-runtime-rs"
+  exit 1
+fi
+if [ -z "$GUEST_KERNEL" ] || [ -z "$HOST_KERNEL" ]; then
+  echo "FAIL: missing guest or host kernel version"
+  exit 1
+fi
+if [ "$GUEST_KERNEL" = "$HOST_KERNEL" ]; then
+  echo "FAIL: guest kernel matches host kernel; pod fell back to runc"
+  exit 1
+fi
+case "$GUEST_KERNEL" in
+  *amzn*)
+    echo "FAIL: guest kernel looks like the AL2023 host kernel; pod fell back to runc"
+    exit 1
+    ;;
+esac
+
+echo "PASS: Kata microVM isolation confirmed"
+echo "EVIDENCE host=${HOST_KERNEL} guest=${GUEST_KERNEL} runtimeClass=${RUNTIME_CLASS} node=${POD_NODE} pool=${NODE_POOL} instance=${INSTANCE_TYPE}"
+"""
 
 _items = [
     metav1alpha1.E2ETest {
@@ -23,38 +195,44 @@ _items = [
                 autoUpgrade.channel = "Rapid"
             }
             defaultConditions = ["Ready"]
-            timeoutSeconds = 1800
-            cleanupTimeoutSeconds = 900
+            timeoutSeconds = 5400
+            cleanupTimeoutSeconds = 2700
             skipDelete = False
-
+            initResources = [
+                {
+                    apiVersion = "pkg.crossplane.io/v1"
+                    kind = "Configuration"
+                    metadata.name = "aws-eks-cluster"
+                    spec.package = "ghcr.io/hops-ops/aws-eks-cluster:v0.10.1"
+                }
+            ]
             extraResources = [
                 {
-                    apiVersion = "rbac.authorization.k8s.io/v1"
-                    kind = "ClusterRoleBinding"
-                    metadata.name = "crossplane-system-cluster-admin"
-                    roleRef = {
-                        apiGroup = "rbac.authorization.k8s.io"
-                        kind = "ClusterRole"
-                        name = "cluster-admin"
+                    apiVersion = "v1"
+                    kind = "Secret"
+                    metadata = {
+                        name = "aws-creds"
+                        namespace = _namespace
                     }
-                    subjects = [
-                        {
-                            kind = "Group"
-                            name = "system:serviceaccounts:crossplane-system"
-                            apiGroup = "rbac.authorization.k8s.io"
-                        }
-                    ]
+                    data = {
+                        creds = _base64_creds
+                    }
                 }
                 {
-                    apiVersion = "helm.m.crossplane.io/v1beta1"
+                    apiVersion = "aws.m.upbound.io/v1beta1"
                     kind = "ProviderConfig"
                     metadata = {
                         name = "default"
-                        namespace = "default"
+                        namespace = _namespace
                     }
                     spec = {
                         credentials = {
-                            source = "InjectedIdentity"
+                            source = "Secret"
+                            secretRef = {
+                                namespace = _namespace
+                                name = "aws-creds"
+                                key = "creds"
+                            }
                         }
                     }
                 }
@@ -71,24 +249,61 @@ _items = [
                         }
                     }
                 }
-            ]
-
-            manifests = [
                 {
-                    apiVersion = "hops.ops.com.ai/v1alpha1"
-                    kind = "KataStack"
+                    apiVersion = "pkg.crossplane.io/v1beta1"
+                    kind = "DeploymentRuntimeConfig"
+                    metadata.name = "crossplane-contrib-provider-kubernetes"
+                    spec.serviceAccountTemplate.metadata.name = "crossplane-contrib-provider-kubernetes"
+                }
+                {
+                    apiVersion = "v1"
+                    kind = "ServiceAccount"
+                    metadata = {
+                        name = "crossplane-contrib-provider-kubernetes"
+                        namespace = "crossplane-system"
+                    }
+                }
+                {
+                    apiVersion = "rbac.authorization.k8s.io/v1"
+                    kind = "ClusterRoleBinding"
+                    metadata.name = "crossplane-contrib-provider-kubernetes-admin"
+                    roleRef = {
+                        apiGroup = "rbac.authorization.k8s.io"
+                        kind = "ClusterRole"
+                        name = "cluster-admin"
+                    }
+                    subjects = [
+                        {
+                            kind = "ServiceAccount"
+                            name = "crossplane-contrib-provider-kubernetes"
+                            namespace = "crossplane-system"
+                        }
+                    ]
+                }
+                {
+                    apiVersion = "pkg.crossplane.io/v1"
+                    kind = "Provider"
+                    metadata.name = "crossplane-contrib-provider-kubernetes"
+                    spec = {
+                        package = "xpkg.crossplane.io/crossplane-contrib/provider-kubernetes:v1.2.0"
+                        runtimeConfigRef.name = "crossplane-contrib-provider-kubernetes"
+                    }
+                }
+                {
+                    apiVersion = "aws.hops.ops.com.ai/v1alpha1"
+                    kind = "EKSCluster"
                     metadata = {
                         name = _test_name
-                        namespace = "default"
+                        namespace = _namespace
                     }
                     spec = {
-                        clusterName = "default"
-                        namespace = "kata-system"
-                        labels = {
-                            "hops.ops.com.ai/e2etest" = "true"
-                            "hops.ops.com.ai/test-run" = _now
-                        }
-                        helmProviderConfigRef = {
+                        adminRoleArn = _admin_role_arn
+                        clusterName = _test_name
+                        region = _region
+                        accountId = _account_id
+                        version = "1.35"
+                        subnetIds = _private_subnet_ids
+                        providerConfigRef = {
                             name = "default"
                             kind = "ProviderConfig"
                         }
@@ -96,8 +311,239 @@ _items = [
                             name = "default"
                             kind = "ProviderConfig"
                         }
-                        deploymentMode = "daemonset"
-                        karpenter.enabled = False
+                        tags = {
+                            e2etest = "true"
+                            "test-run" = _now
+                            repo = "https://github.com/hops-ops/kata-stack"
+                        }
+                        publicAccess = True
+                        oidc.enabled = True
+                        fargate = {
+                            enabled = True
+                            profileName = "a-bootstrap"
+                            subnetIds = [_private_subnet_ids[0]]
+                        }
+                        karpenter = {
+                            enabled = True
+                            nodePools.default.limits = {
+                                cpu = "4"
+                                memory = "16Gi"
+                            }
+                        }
+                    }
+                }
+            ]
+            manifests = [
+                {
+                    apiVersion = "hops.ops.com.ai/v1alpha1"
+                    kind = "KataStack"
+                    metadata = {
+                        name = "kata"
+                        namespace = _namespace
+                    }
+                    spec = {
+                        clusterName = _test_name
+                        namespace = "kata-system"
+                        labels = {
+                            "hops.ops.com.ai/e2etest" = "true"
+                            "hops.ops.com.ai/test-run" = _now
+                        }
+                        karpenter = {
+                            enabled = True
+                            role = _test_name + "-node"
+                            clusterName = _test_name
+                            nodePoolName = _node_pool
+                            instanceFamilies = ["c8i", "m8i", "r8i", "c7i", "m7i", "r7i"]
+                            includeMetal = False
+                            capacityTypes = ["on-demand"]
+                            minCPU = 2
+                            limits = {
+                                cpu = "8"
+                                memory = "32Gi"
+                            }
+                            subnetSelectorTerms = [
+                                {id = _private_subnet_ids[0]}
+                                {id = _private_subnet_ids[1]}
+                            ]
+                            securityGroupSelectorTerms = [
+                                {
+                                    tags = {
+                                        "aws:eks:cluster-name" = _test_name
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+                {
+                    apiVersion = "kubernetes.m.crossplane.io/v1alpha1"
+                    kind = "Object"
+                    metadata = {
+                        name = "kata-e2e-namespace"
+                        namespace = _namespace
+                    }
+                    spec = {
+                        providerConfigRef = {
+                            name = _test_name
+                            kind = "ProviderConfig"
+                        }
+                        forProvider.manifest = {
+                            apiVersion = "v1"
+                            kind = "Namespace"
+                            metadata.name = _probe_ns
+                        }
+                    }
+                }
+                {
+                    apiVersion = "kubernetes.m.crossplane.io/v1alpha1"
+                    kind = "Object"
+                    metadata = {
+                        name = "kata-e2e-sa"
+                        namespace = _namespace
+                    }
+                    spec = {
+                        providerConfigRef = {
+                            name = _test_name
+                            kind = "ProviderConfig"
+                        }
+                        forProvider.manifest = {
+                            apiVersion = "v1"
+                            kind = "ServiceAccount"
+                            metadata = {
+                                name = "kata-e2e"
+                                namespace = _probe_ns
+                            }
+                        }
+                    }
+                }
+                {
+                    apiVersion = "kubernetes.m.crossplane.io/v1alpha1"
+                    kind = "Object"
+                    metadata = {
+                        name = "kata-e2e-role"
+                        namespace = _namespace
+                    }
+                    spec = {
+                        providerConfigRef = {
+                            name = _test_name
+                            kind = "ProviderConfig"
+                        }
+                        forProvider.manifest = {
+                            apiVersion = "rbac.authorization.k8s.io/v1"
+                            kind = "ClusterRole"
+                            metadata.name = "kata-e2e"
+                            rules = [
+                                {
+                                    apiGroups = [""]
+                                    resources = ["pods", "pods/log", "nodes", "namespaces"]
+                                    verbs = ["get", "list", "watch", "create", "delete"]
+                                }
+                                {
+                                    apiGroups = ["node.k8s.io"]
+                                    resources = ["runtimeclasses"]
+                                    verbs = ["get", "list"]
+                                }
+                                {
+                                    apiGroups = ["karpenter.sh"]
+                                    resources = ["nodepools"]
+                                    verbs = ["get", "list"]
+                                }
+                                {
+                                    apiGroups = ["karpenter.k8s.aws"]
+                                    resources = ["ec2nodeclasses"]
+                                    verbs = ["get", "list"]
+                                }
+                            ]
+                        }
+                    }
+                }
+                {
+                    apiVersion = "kubernetes.m.crossplane.io/v1alpha1"
+                    kind = "Object"
+                    metadata = {
+                        name = "kata-e2e-rolebinding"
+                        namespace = _namespace
+                    }
+                    spec = {
+                        providerConfigRef = {
+                            name = _test_name
+                            kind = "ProviderConfig"
+                        }
+                        forProvider.manifest = {
+                            apiVersion = "rbac.authorization.k8s.io/v1"
+                            kind = "ClusterRoleBinding"
+                            metadata.name = "kata-e2e"
+                            roleRef = {
+                                apiGroup = "rbac.authorization.k8s.io"
+                                kind = "ClusterRole"
+                                name = "kata-e2e"
+                            }
+                            subjects = [
+                                {
+                                    kind = "ServiceAccount"
+                                    name = "kata-e2e"
+                                    namespace = _probe_ns
+                                }
+                            ]
+                        }
+                    }
+                }
+                {
+                    apiVersion = "kubernetes.m.crossplane.io/v1alpha1"
+                    kind = "Object"
+                    metadata = {
+                        name = "kata-e2e-verify"
+                        namespace = _namespace
+                    }
+                    spec = {
+                        providerConfigRef = {
+                            name = _test_name
+                            kind = "ProviderConfig"
+                        }
+                        readiness = {
+                            policy = "DeriveFromCelQuery"
+                            celQuery = "object.?status.?succeeded.orValue(0) >= 1"
+                        }
+                        forProvider.manifest = {
+                            apiVersion = "batch/v1"
+                            kind = "Job"
+                            metadata = {
+                                name = "kata-microvm-verify"
+                                namespace = _probe_ns
+                            }
+                            spec = {
+                                backoffLimit = 1
+                                activeDeadlineSeconds = 2400
+                                template = {
+                                    spec = {
+                                        serviceAccountName = "kata-e2e"
+                                        restartPolicy = "Never"
+                                        nodeSelector = {
+                                            "kata.hops.ops.com.ai/enabled" = "true"
+                                        }
+                                        tolerations = [_kata_toleration]
+                                        containers = [
+                                            {
+                                                name = "verify"
+                                                image = "docker.io/alpine/k8s:1.33.4"
+                                                imagePullPolicy = "IfNotPresent"
+                                                command = ["sh", "-c", _verify_script]
+                                                resources = {
+                                                    requests = {
+                                                        cpu = "100m"
+                                                        memory = "128Mi"
+                                                    }
+                                                    limits = {
+                                                        cpu = "500m"
+                                                        memory = "256Mi"
+                                                    }
+                                                }
+                                            }
+                                        ]
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             ]

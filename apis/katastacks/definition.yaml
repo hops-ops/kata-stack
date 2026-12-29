@@ -221,6 +221,9 @@ spec:
                     items:
                       type: object
                       x-kubernetes-preserve-unknown-fields: true
+                  userData:
+                    description: EC2NodeClass userData. Defaults to an AL2023 MIME script that loads kvm and kvm_intel so /dev/kvm exists for Kata.
+                    type: string
                   subnetSelectorTerms:
                     description: EC2NodeClass subnetSelectorTerms. Defaults to karpenter.sh/discovery=<clusterName>.
                     type: array

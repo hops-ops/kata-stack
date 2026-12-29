@@ -31,7 +31,6 @@ spec:
               {{- range $k, $v := $state.karpenter.labels }}
               {{ $k }}: {{ $v | quote }}
               {{- end }}
-              karpenter.sh/nodepool: {{ $state.karpenter.nodePoolName }}
           spec:
             nodeClassRef:
               group: karpenter.k8s.aws
