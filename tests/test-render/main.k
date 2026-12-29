@@ -99,6 +99,20 @@ _items = [
                                 kind = "EC2NodeClass"
                                 name = "hops-kata-nested-virt"
                             }
+                            spec.taints = [
+                                {
+                                    key = "kata.hops.ops.com.ai/enabled"
+                                    value = "true"
+                                    effect = "NoSchedule"
+                                }
+                            ]
+                            spec.startupTaints = [
+                                {
+                                    key = "kata.hops.ops.com.ai/enabled-not-ready"
+                                    value = "true"
+                                    effect = "NoSchedule"
+                                }
+                            ]
                         }
                     }
                 }
@@ -111,6 +125,7 @@ _items = [
                         nodeSelector = {
                             "kata.hops.ops.com.ai/enabled" = "true"
                         }
+                        startupTaints = ["kata.hops.ops.com.ai/enabled-not-ready:NoSchedule"]
                     }
                 }
             ]

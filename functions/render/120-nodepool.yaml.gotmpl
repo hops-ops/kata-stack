@@ -41,8 +41,8 @@ spec:
               value: {{ $state.karpenter.taint.value | quote }}
               effect: {{ $state.karpenter.taint.effect }}
             startupTaints:
-            - key: {{ $state.karpenter.taint.key }}
-              value: {{ $state.karpenter.taint.value | quote }}
+            - key: {{ $state.karpenter.startupTaintKey }}
+              value: "true"
               effect: {{ $state.karpenter.taint.effect }}
             requirements:
               {{- toYaml $state.karpenter.requirements | nindent 14 }}

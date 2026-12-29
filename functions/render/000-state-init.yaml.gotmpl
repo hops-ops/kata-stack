@@ -130,6 +130,7 @@
   "limits" ($karpenterSpec.limits | default (dict "cpu" "64" "memory" "256Gi"))
   "disruption" ($karpenterSpec.disruption | default (dict "consolidationPolicy" "WhenEmptyOrUnderutilized" "consolidateAfter" "5m"))
   "taint" $taint
+  "startupTaintKey" (printf "%s-not-ready" $taint.key)
   "labels" $nodeLabels
   "tags" (mergeOverwrite (dict "Name" (printf "%s-kata-nested-virt" $karpenterClusterName)) ($karpenterSpec.tags | default dict))
 }}
@@ -151,19 +152,31 @@
   {{- $nodeSelector = dict "kata.hops.ops.com.ai/enabled" "true" }}
 {{- end }}
 
+# Karpenter rejects a NodePool when the same taint key and effect appear in
+# both taints and startupTaints. Keep the permanent Kata taint, and use a
+# different startup taint that kata-deploy removes after the runtime is ready.
+{{- $startupTaintKey := $karpenter.startupTaintKey }}
 {{- $tolerations := $spec.tolerations | default list }}
 {{- if and $karpenterEnabled (eq (len $tolerations) 0) }}
-  {{- $tolerations = list (dict
-    "key" $taint.key
-    "operator" "Equal"
-    "value" $taint.value
-    "effect" $taint.effect
-  ) }}
+  {{- $tolerations = list
+    (dict
+      "key" $taint.key
+      "operator" "Equal"
+      "value" $taint.value
+      "effect" $taint.effect
+    )
+    (dict
+      "key" $startupTaintKey
+      "operator" "Equal"
+      "value" "true"
+      "effect" $taint.effect
+    )
+  }}
 {{- end }}
 
 {{- $startupTaints := $spec.startupTaints | default list }}
 {{- if and $karpenterEnabled (eq (len $startupTaints) 0) }}
-  {{- $startupTaints = list (printf "%s:%s" $taint.key $taint.effect) }}
+  {{- $startupTaints = list (printf "%s:%s" $startupTaintKey $taint.effect) }}
 {{- end }}
 
 # ==============================================================================

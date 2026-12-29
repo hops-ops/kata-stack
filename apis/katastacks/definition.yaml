@@ -105,7 +105,7 @@ spec:
                   type: object
                   x-kubernetes-preserve-unknown-fields: true
               startupTaints:
-                description: Startup taints kata-deploy removes after a node is Kata-ready. When Karpenter is enabled and this is empty, the stack uses kata.hops.ops.com.ai/enabled:NoSchedule.
+                description: Startup taints kata-deploy removes after a node is Kata-ready. When Karpenter is enabled and this is empty, the stack uses kata.hops.ops.com.ai/enabled-not-ready:NoSchedule.
                 type: array
                 items:
                   type: string

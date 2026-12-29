@@ -37,8 +37,35 @@ _probe_ns = "kata-e2e"
 _runtime_class = "kata-qemu-runtime-rs"
 _node_pool = "hops-kata"
 
-_verify_script = """
+_verify_script = "KARPENTER_NS=" + _test_name + "\n" + """
 set -eu
+
+dump_diagnostics() {
+  {
+    echo "=== verify job pod ==="
+    kubectl get pod -n kata-e2e -l batch.kubernetes.io/job-name=kata-microvm-verify -o wide || true
+    kubectl describe pod -n kata-e2e -l batch.kubernetes.io/job-name=kata-microvm-verify || true
+    kubectl logs -n kata-e2e -l batch.kubernetes.io/job-name=kata-microvm-verify --tail=200 || true
+    echo "=== probe pod ==="
+    kubectl get pod kata-microvm-probe -n kata-e2e -o wide || true
+    kubectl describe pod kata-microvm-probe -n kata-e2e || true
+    kubectl logs kata-microvm-probe -n kata-e2e || true
+    echo "=== events ==="
+    kubectl get events -n kata-e2e --sort-by=.lastTimestamp || true
+    echo "=== nodes ==="
+    kubectl get nodes -L kata-deploy.katacontainers.io/default,katacontainers.io/kata-runtime,kata.hops.ops.com.ai/enabled,karpenter.sh/nodepool,kubernetes.io/arch -o wide || true
+    echo "=== nodepool ==="
+    kubectl get nodepool hops-kata -o yaml || true
+    kubectl describe nodepool hops-kata || true
+    echo "=== nodeclaims ==="
+    kubectl get nodeclaim -o wide || true
+    kubectl get nodeclaim -l karpenter.sh/nodepool=hops-kata -o yaml || true
+    echo "=== karpenter logs ==="
+    kubectl get pods -n "$KARPENTER_NS" -o wide || true
+    kubectl logs -n "$KARPENTER_NS" -l app.kubernetes.io/name=karpenter --tail=200 || true
+  } | tee /tmp/kata-e2e-diagnostics.txt
+  kubectl create configmap kata-e2e-diagnostics -n kata-e2e --from-file=report=/tmp/kata-e2e-diagnostics.txt --dry-run=client -o yaml | kubectl apply -f - || true
+}
 
 echo "waiting for RuntimeClass kata-qemu-runtime-rs"
 i=0
@@ -49,7 +76,11 @@ while [ "$i" -lt 240 ]; do
   i=$((i + 1))
   sleep 5
 done
-kubectl get runtimeclass kata-qemu-runtime-rs
+if ! kubectl get runtimeclass kata-qemu-runtime-rs; then
+  echo "FAIL: RuntimeClass kata-qemu-runtime-rs was not created"
+  dump_diagnostics
+  exit 1
+fi
 
 # Create the Kata pod first. kata-deploy runs as a DaemonSet and does not
 # create pending pods until a matching node exists, so Karpenter will not
@@ -103,29 +134,31 @@ while [ "$i" -lt 360 ]; do
   if [ "$PHASE" = "Succeeded" ] || [ "$PHASE" = "Failed" ]; then
     break
   fi
+  if [ "$i" -eq 120 ]; then
+    CLAIMS=$(kubectl get nodeclaim -l karpenter.sh/nodepool=hops-kata --no-headers 2>/dev/null | wc -l | tr -d ' ')
+    if [ "$CLAIMS" = "0" ]; then
+      echo "FAIL: no hops-kata NodeClaim 10 minutes after the probe pod was created"
+      dump_diagnostics
+      exit 1
+    fi
+  fi
   if [ $((i % 12)) -eq 0 ]; then
     echo "probe phase=$PHASE"
     kubectl get runtimeclass kata-qemu-runtime-rs -o jsonpath='{.scheduling}' || true
     echo
-    kubectl get nodes -L kata-deploy.katacontainers.io/default,katacontainers.io/kata-runtime,kata.hops.ops.com.ai/enabled,karpenter.sh/nodepool || true
+    kubectl get nodeclaim -l karpenter.sh/nodepool=hops-kata -o wide || true
     kubectl get events -n kata-e2e --sort-by=.lastTimestamp | tail -n 20 || true
   fi
   i=$((i + 1))
   sleep 5
 done
 
-kubectl get pod kata-microvm-probe -n kata-e2e -o wide || true
-kubectl describe pod kata-microvm-probe -n kata-e2e || true
-kubectl logs kata-microvm-probe -n kata-e2e || true
-kubectl get nodes -l karpenter.sh/nodepool=hops-kata -o wide || true
+dump_diagnostics
 
 if [ "$PHASE" != "Succeeded" ]; then
   echo "FAIL: Kata probe pod did not complete successfully (phase=$PHASE)"
   kubectl get pods -n kata-system -o wide || true
   kubectl get ds,jobs -n kata-system || true
-  kubectl get nodepool,ec2nodeclass || true
-  kubectl describe nodepool hops-kata || true
-  kubectl get events -n kata-e2e --sort-by=.lastTimestamp || true
   exit 1
 fi
 
@@ -179,7 +212,7 @@ _items = [
                 autoUpgrade.channel = "Rapid"
             }
             defaultConditions = ["Ready"]
-            timeoutSeconds = 4800
+            timeoutSeconds = 3600
             cleanupTimeoutSeconds = 1500
             setupTimeoutSeconds = 900
             skipDelete = False
@@ -478,7 +511,7 @@ _items = [
                             rules = [
                                 {
                                     apiGroups = [""]
-                                    resources = ["pods", "pods/log", "nodes", "namespaces"]
+                                    resources = ["pods", "pods/log", "nodes", "namespaces", "events", "configmaps"]
                                     verbs = ["get", "list", "watch", "create", "delete"]
                                 }
                                 {
@@ -488,7 +521,7 @@ _items = [
                                 }
                                 {
                                     apiGroups = ["karpenter.sh"]
-                                    resources = ["nodepools"]
+                                    resources = ["nodepools", "nodeclaims"]
                                     verbs = ["get", "list"]
                                 }
                                 {
@@ -555,7 +588,7 @@ _items = [
                                 namespace = _probe_ns
                             }
                             spec = {
-                                backoffLimit = 1
+                                backoffLimit = 0
                                 activeDeadlineSeconds = 4200
                                 template = {
                                     spec = {
@@ -581,6 +614,29 @@ _items = [
                                         ]
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+                {
+                    apiVersion = "kubernetes.m.crossplane.io/v1alpha1"
+                    kind = "Object"
+                    metadata = {
+                        name = "kata-e2e-diagnostics"
+                        namespace = _namespace
+                    }
+                    spec = {
+                        providerConfigRef = {
+                            name = _test_name
+                            kind = "ProviderConfig"
+                        }
+                        managementPolicies = ["Observe"]
+                        forProvider.manifest = {
+                            apiVersion = "v1"
+                            kind = "ConfigMap"
+                            metadata = {
+                                name = "kata-e2e-diagnostics"
+                                namespace = _probe_ns
                             }
                         }
                     }

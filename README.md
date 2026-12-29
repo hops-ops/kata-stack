@@ -104,7 +104,10 @@ When Karpenter is enabled the stack:
   `kata-deploy.katacontainers.io/default=true` so Karpenter can satisfy Kata
   RuntimeClass scheduling. kata-deploy 4.5 requires that instance marker, and
   Karpenter will not launch a node unless the NodePool template already has it
-- taints them `NoSchedule` and sets the same key as a Karpenter `startupTaint`
+- taints them `NoSchedule` with `kata.hops.ops.com.ai/enabled=true`, and uses a
+  separate startup taint `kata.hops.ops.com.ai/enabled-not-ready=true:NoSchedule`.
+  Karpenter rejects a NodePool that repeats the same taint key and effect in
+  both `taints` and `startupTaints`, and then ignores that pool
 - loads `kvm` / `kvm_intel` with default EC2NodeClass userData so `/dev/kvm`
   exists on AL2023 nested-virt nodes
 - scopes kata-deploy with that node selector and toleration
