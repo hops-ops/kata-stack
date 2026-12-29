@@ -33,6 +33,9 @@ spec:
           {{- toYaml $state.karpenter.securityGroupSelectorTerms | nindent 10 }}
         cpuOptions:
           nestedVirtualization: {{ $state.karpenter.nestedVirtualization | quote }}
+        {{- if $state.karpenter.userData }}
+        userData: {{ $state.karpenter.userData | quote }}
+        {{- end }}
         tags:
           {{- toYaml $state.karpenter.tags | nindent 10 }}
   providerConfigRef:

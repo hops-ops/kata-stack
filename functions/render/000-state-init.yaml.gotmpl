@@ -84,9 +84,27 @@
   "value" ($taintSpec.value | default "true")
   "effect" ($taintSpec.effect | default "NoSchedule")
 }}
+# kata-deploy 4.5 RuntimeClasses select nodes by the kata-runtime label and
+# the install instance marker.
+# Karpenter only provisions a node when the NodePool template already carries
+# every label the pending pod requires, so the instance marker has to be set
+# before kata-deploy can label the node itself.
+{{- $chartValues := $spec.values | default dict }}
+{{- $chartEnv := dict }}
+{{- if hasKey $chartValues "env" }}
+  {{- $chartEnv = $chartValues.env | default dict }}
+{{- end }}
+{{- $instanceSuffix := "default" }}
+{{- if and (hasKey $chartEnv "multiInstallSuffix") $chartEnv.multiInstallSuffix }}
+  {{- $instanceSuffix = $chartEnv.multiInstallSuffix }}
+{{- end }}
 {{- $nodeLabels := mergeOverwrite (dict
   "kata.hops.ops.com.ai/enabled" "true"
+  "katacontainers.io/kata-runtime" "true"
+  (printf "kata-deploy.katacontainers.io/%s" $instanceSuffix) "true"
 ) ($karpenterSpec.labels | default dict) }}
+{{- $defaultUserData := "MIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=\"HOPSKATA\"\n\n--HOPSKATA\nContent-Type: text/x-shellscript; charset=\"us-ascii\"\n\n#!/bin/bash\nset -euxo pipefail\nmodprobe kvm || true\nmodprobe kvm_intel || true\ncat >/etc/modules-load.d/kata-kvm.conf <<'EOF'\nkvm\nkvm_intel\nEOF\n\n--HOPSKATA--\n" }}
+{{- $userData := $karpenterSpec.userData | default $defaultUserData }}
 {{- $discoveryTags := dict "karpenter.sh/discovery" $karpenterClusterName }}
 {{- $amiSelectorTerms := $karpenterSpec.amiSelectorTerms | default (list (dict "alias" "al2023@latest")) }}
 {{- $subnetSelectorTerms := $karpenterSpec.subnetSelectorTerms | default (list (dict "tags" $discoveryTags)) }}
@@ -98,6 +116,7 @@
   "nodePoolName" ($karpenterSpec.nodePoolName | default "hops-kata")
   "nodeClassName" ($karpenterSpec.nodeClassName | default "hops-kata-nested-virt")
   "amiFamily" ($karpenterSpec.amiFamily | default "AL2023")
+  "userData" $userData
   "amiSelectorTerms" $amiSelectorTerms
   "subnetSelectorTerms" $subnetSelectorTerms
   "securityGroupSelectorTerms" $securityGroupSelectorTerms
@@ -111,6 +130,7 @@
   "limits" ($karpenterSpec.limits | default (dict "cpu" "64" "memory" "256Gi"))
   "disruption" ($karpenterSpec.disruption | default (dict "consolidationPolicy" "WhenEmptyOrUnderutilized" "consolidateAfter" "5m"))
   "taint" $taint
+  "startupTaintKey" (printf "%s-not-ready" $taint.key)
   "labels" $nodeLabels
   "tags" (mergeOverwrite (dict "Name" (printf "%s-kata-nested-virt" $karpenterClusterName)) ($karpenterSpec.tags | default dict))
 }}
@@ -132,19 +152,31 @@
   {{- $nodeSelector = dict "kata.hops.ops.com.ai/enabled" "true" }}
 {{- end }}
 
+# Karpenter rejects a NodePool when the same taint key and effect appear in
+# both taints and startupTaints. Keep the permanent Kata taint, and use a
+# different startup taint that kata-deploy removes after the runtime is ready.
+{{- $startupTaintKey := $karpenter.startupTaintKey }}
 {{- $tolerations := $spec.tolerations | default list }}
 {{- if and $karpenterEnabled (eq (len $tolerations) 0) }}
-  {{- $tolerations = list (dict
-    "key" $taint.key
-    "operator" "Equal"
-    "value" $taint.value
-    "effect" $taint.effect
-  ) }}
+  {{- $tolerations = list
+    (dict
+      "key" $taint.key
+      "operator" "Equal"
+      "value" $taint.value
+      "effect" $taint.effect
+    )
+    (dict
+      "key" $startupTaintKey
+      "operator" "Equal"
+      "value" "true"
+      "effect" $taint.effect
+    )
+  }}
 {{- end }}
 
 {{- $startupTaints := $spec.startupTaints | default list }}
 {{- if and $karpenterEnabled (eq (len $startupTaints) 0) }}
-  {{- $startupTaints = list (printf "%s:%s" $taint.key $taint.effect) }}
+  {{- $startupTaints = list (printf "%s:%s" $startupTaintKey $taint.effect) }}
 {{- end }}
 
 # ==============================================================================

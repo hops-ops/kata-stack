@@ -99,14 +99,29 @@ spec:
 
 When Karpenter is enabled the stack:
 
-- labels nodes `kata.hops.ops.com.ai/enabled=true`
-- taints them `NoSchedule` and sets the same key as a Karpenter `startupTaint`
+- labels nodes `kata.hops.ops.com.ai/enabled=true`,
+  `katacontainers.io/kata-runtime=true`, and
+  `kata-deploy.katacontainers.io/default=true` so Karpenter can satisfy Kata
+  RuntimeClass scheduling. kata-deploy 4.5 requires that instance marker, and
+  Karpenter will not launch a node unless the NodePool template already has it
+- taints them `NoSchedule` with `kata.hops.ops.com.ai/enabled=true`, and uses a
+  separate startup taint `kata.hops.ops.com.ai/enabled-not-ready=true:NoSchedule`.
+  Karpenter rejects a NodePool that repeats the same taint key and effect in
+  both `taints` and `startupTaints`, and then ignores that pool
+- loads `kvm` / `kvm_intel` with default EC2NodeClass userData so `/dev/kvm`
+  exists on AL2023 nested-virt nodes
 - scopes kata-deploy with that node selector and toleration
 - defaults `deploymentMode` to `daemonset` so nodes that join after the Helm
   release still receive the runtime
 
 `spec.karpenter.role` is required. Subnet and security-group discovery default
-to the tag `karpenter.sh/discovery=<clusterName>`.
+to the tag `karpenter.sh/discovery=<clusterName>`. [`aws-eks-cluster`](https://github.com/hops-ops/aws-eks-cluster)
+selects subnets by ID on its own `EC2NodeClass` objects and does not apply that
+discovery tag, so set `spec.karpenter.subnetSelectorTerms` and
+`spec.karpenter.securityGroupSelectorTerms` when targeting those clusters.
+
+Workloads that use a Kata RuntimeClass must tolerate the nested-virt node
+taint (`kata.hops.ops.com.ai/enabled=true:NoSchedule` by default).
 
 ## Overrides
 
@@ -152,6 +167,35 @@ status:
 make render
 make validate
 make test
+```
+
+## E2E
+
+CI creates a real EKS cluster with [`aws-eks-cluster`](https://github.com/hops-ops/aws-eks-cluster)
+`v0.10.1` and self-managed OSS Karpenter, applies KataStack with
+`karpenter.enabled: true`, and waits for a verification Job. That Job:
+
+1. Starts a pod with `runtimeClassName: kata-qemu-runtime-rs`. The pending pod
+   is what asks Karpenter to provision a nested-virt node from NodePool
+   `hops-kata` (Intel `*7i` / `*8i`, `cpuOptions.nestedVirtualization: enabled`).
+2. Requires the pod to complete on that node.
+3. Compares the guest `uname -r` to the host node's `status.nodeInfo.kernelVersion`.
+
+The test fails if the pod never schedules, if Karpenter does not create the
+nested-virt node, or if the guest kernel matches the host kernel (the runc
+fallback case). Kata guest kernels are distinct from the AL2023 host kernel;
+that difference is the microVM isolation evidence.
+
+The `hops-github-actions` role session lasts 2 hours, so the e2e test and
+ordered cleanup are capped to finish inside that window. The e2e gives
+`provider-helm` the same AWS credentials through a `DeploymentRuntimeConfig`
+so the Karpenter chart pull from `public.ecr.aws` is authenticated. A
+leftover-cleanup job then re-assumes the role and deletes any remaining
+`e2e-kata-<digits>` clusters and nodes, skipping a cluster whose workflow run
+is still in progress, and retries the cluster list for up to 2 minutes.
+
+```bash
+make e2e
 ```
 
 ## License

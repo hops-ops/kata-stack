@@ -115,6 +115,8 @@ test:
 	up test run $(RENDER_TESTS)
 
 e2e:
+	mkdir -p tests/e2etest-kata/env
+	printf '%s\n' "$${GITHUB_RUN_ID:-local}" > tests/e2etest-kata/env/GITHUB_RUN_ID
 	up test run $(E2E_TESTS) --e2e
 
 publish:
