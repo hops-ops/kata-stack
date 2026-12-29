@@ -44,7 +44,7 @@ jobs:
       aws-use-oidc: true
       aws-account-id: "034489662075"
       aws-region: us-east-2
-      aws-role-duration-seconds: 14400
+      aws-role-duration-seconds: 7200
       write-env-files: true
       env-vars: |
         {
@@ -107,6 +107,7 @@ jobs:
             done
             aws eks wait fargate-profile-deleted --cluster-name "$cluster" --fargate-profile-name a-bootstrap 2>/dev/null || true
             aws eks delete-cluster --name "$cluster" || true
+            aws eks wait cluster-deleted --name "$cluster" || true
           done
 
   version-and-tag:
