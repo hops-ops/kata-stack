@@ -170,16 +170,24 @@ CI creates a real EKS cluster with [`aws-eks-cluster`](https://github.com/hops-o
 `v0.10.1` and self-managed OSS Karpenter, applies KataStack with
 `karpenter.enabled: true`, and waits for a verification Job. That Job:
 
-1. Waits until Karpenter provisions a nested-virt node from NodePool `hops-kata`
-   (Intel `*7i` / `*8i`, `cpuOptions.nestedVirtualization: enabled`).
-2. Starts a pod with `runtimeClassName: kata-qemu-runtime-rs`.
-3. Requires the pod to complete.
-4. Compares the guest `uname -r` to the host node's `status.nodeInfo.kernelVersion`.
+1. Starts a pod with `runtimeClassName: kata-qemu-runtime-rs`. The pending pod
+   is what asks Karpenter to provision a nested-virt node from NodePool
+   `hops-kata` (Intel `*7i` / `*8i`, `cpuOptions.nestedVirtualization: enabled`).
+2. Requires the pod to complete on that node.
+3. Compares the guest `uname -r` to the host node's `status.nodeInfo.kernelVersion`.
 
 The test fails if the pod never schedules, if Karpenter does not create the
 nested-virt node, or if the guest kernel matches the host kernel (the runc
 fallback case). Kata guest kernels are distinct from the AL2023 host kernel;
 that difference is the microVM isolation evidence.
+
+The `hops-github-actions` role session lasts 2 hours, so the e2e test and
+ordered cleanup are capped to finish inside that window. The e2e gives
+`provider-helm` the same AWS credentials through a `DeploymentRuntimeConfig`
+so the Karpenter chart pull from `public.ecr.aws` is authenticated. A
+leftover-cleanup job then re-assumes the role and deletes any remaining
+`e2e-kata-<digits>` clusters and nodes, skipping a cluster whose workflow run
+is still in progress, and retries the cluster list for up to 2 minutes.
 
 ```bash
 make e2e

@@ -12,12 +12,14 @@ on:
     paths:
       - 'renovate.json'
       - '.github/workflows/**'
+      - '.github/scripts/**'
       - 'apis/**'
       - 'examples/**'
       - 'tests/**'
       - 'functions/**'
       - 'upbound.yaml'
       - 'README.md'
+      - 'Makefile'
 
 permissions:
   packages: write
@@ -56,7 +58,8 @@ jobs:
         {
           "ADMIN_ROLE_ARN": "${{ vars.ADMIN_ROLE_ARN || 'arn:aws:iam::034489662075:role/aws-reserved/sso.amazonaws.com/us-east-2/AWSReservedSSO_AdminAccess_e8d960044a7864f6' }}",
           "PRIVATE_SUBNET_ID_A": "${{ vars.PRIVATE_SUBNET_ID_A || 'subnet-0ba2f584c25e9435d' }}",
-          "PRIVATE_SUBNET_ID_B": "${{ vars.PRIVATE_SUBNET_ID_B || 'subnet-02e4d512f8859e684' }}"
+          "PRIVATE_SUBNET_ID_B": "${{ vars.PRIVATE_SUBNET_ID_B || 'subnet-02e4d512f8859e684' }}",
+          "GITHUB_RUN_ID": "${{ github.run_id }}"
         }
       debug-resource-types: |
         [
@@ -67,9 +70,9 @@ jobs:
         [
           "eksclusters.aws.hops.ops.com.ai"
         ]
-      timeout-minutes: 120
-      cleanup-timeout-minutes: 45
-      delete-extra-resources-timeout-minutes: 45
+      timeout-minutes: 80
+      cleanup-timeout-minutes: 25
+      delete-extra-resources-timeout-minutes: 12
 
   leftover-cleanup:
     name: leftover-cleanup
@@ -77,10 +80,14 @@ jobs:
       - e2e
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       id-token: write
       contents: read
+      actions: read
     steps:
+      - name: Checkout
+        uses: actions/checkout@v7
       - name: Configure AWS Credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v6
         with:
@@ -88,33 +95,9 @@ jobs:
           aws-region: us-east-2
           role-duration-seconds: 3600
       - name: Delete leftover e2e-kata clusters and nodes
-        run: |
-          set -eu
-          clusters=$(aws eks list-clusters --query 'clusters' --output text)
-          for cluster in $clusters; do
-            case "$cluster" in
-              e2e-kata-*) ;;
-              *) continue ;;
-            esac
-            echo "Cleaning leftover cluster $cluster"
-            instance_ids=$(aws ec2 describe-instances \
-              --filters "Name=tag:kubernetes.io/cluster/${cluster},Values=owned" \
-                        "Name=instance-state-name,Values=pending,running,stopping,stopped" \
-              --query 'Reservations[].Instances[].InstanceId' --output text)
-            if [ -n "$instance_ids" ] && [ "$instance_ids" != "None" ]; then
-              echo "Terminating instances: $instance_ids"
-              aws ec2 terminate-instances --instance-ids $instance_ids >/dev/null
-            fi
-            profiles=$(aws eks list-fargate-profiles --cluster-name "$cluster" --query 'fargateProfileNames' --output text || true)
-            for profile in $profiles; do
-              if [ -n "$profile" ] && [ "$profile" != "None" ]; then
-                aws eks delete-fargate-profile --cluster-name "$cluster" --fargate-profile-name "$profile" || true
-              fi
-            done
-            aws eks wait fargate-profile-deleted --cluster-name "$cluster" --fargate-profile-name a-bootstrap 2>/dev/null || true
-            aws eks delete-cluster --name "$cluster" || true
-            aws eks wait cluster-deleted --name "$cluster" || true
-          done
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/leftover-cleanup.sh
 
   publish:
     needs:

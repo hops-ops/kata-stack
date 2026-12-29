@@ -18,9 +18,13 @@ import models.io.upbound.dev.meta.v1alpha1 as metav1alpha1
 # ==============================================================================
 _creds = file.read("secrets/aws-creds")
 _base64_creds = base64.encode(_creds)
+_aws_access_key_id = [line.split("=", 1)[1].strip() for line in _creds.split("\n") if line.strip().startswith("aws_access_key_id")][0]
+_aws_secret_access_key = [line.split("=", 1)[1].strip() for line in _creds.split("\n") if line.strip().startswith("aws_secret_access_key")][0]
+_aws_session_token = [line.split("=", 1)[1].strip() for line in _creds.split("\n") if line.strip().startswith("aws_session_token")][0]
 _region = file.read("env/AWS_REGION").strip()
 _account_id = file.read("env/AWS_ACCOUNT_ID").strip()
 _admin_role_arn = file.read("env/ADMIN_ROLE_ARN").strip()
+_github_run_id = file.read("env/GITHUB_RUN_ID").strip()
 _private_subnet_ids = [
     file.read("env/PRIVATE_SUBNET_ID_A").strip()
     file.read("env/PRIVATE_SUBNET_ID_B").strip()
@@ -47,41 +51,9 @@ while [ "$i" -lt 240 ]; do
 done
 kubectl get runtimeclass kata-qemu-runtime-rs
 
-echo "waiting for nested-virt node from NodePool hops-kata"
-i=0
-NODE=""
-while [ "$i" -lt 180 ]; do
-  NODE=$(kubectl get nodes -l karpenter.sh/nodepool=hops-kata -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
-  if [ -n "$NODE" ]; then
-    READY=$(kubectl get node "$NODE" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
-    if [ "$READY" = "True" ]; then
-      break
-    fi
-  fi
-  i=$((i + 1))
-  sleep 5
-done
-if [ -z "$NODE" ]; then
-  echo "FAIL: Karpenter did not provision a hops-kata nested-virt node"
-  kubectl get nodes -o wide || true
-  kubectl get nodepool,ec2nodeclass || true
-  kubectl describe nodepool hops-kata || true
-  exit 1
-fi
-
-HOST_KERNEL=$(kubectl get node "$NODE" -o jsonpath='{.status.nodeInfo.kernelVersion}')
-NODE_POOL=$(kubectl get node "$NODE" -o jsonpath='{.metadata.labels.karpenter\\.sh/nodepool}')
-INSTANCE_TYPE=$(kubectl get node "$NODE" -o jsonpath='{.metadata.labels.node\\.kubernetes\\.io/instance-type}')
-echo "HOST_NODE=$NODE"
-echo "HOST_KERNEL=$HOST_KERNEL"
-echo "NODE_POOL=$NODE_POOL"
-echo "INSTANCE_TYPE=$INSTANCE_TYPE"
-
-if [ "$NODE_POOL" != "hops-kata" ]; then
-  echo "FAIL: probe node is not from the Kata nested-virt NodePool"
-  exit 1
-fi
-
+# Create the Kata pod first. kata-deploy runs as a DaemonSet and does not
+# create pending pods until a matching node exists, so Karpenter will not
+# provision a hops-kata node until this unschedulable pod asks for one.
 echo "creating Kata microVM probe pod"
 kubectl delete pod kata-microvm-probe -n kata-e2e --ignore-not-found --wait=true >/dev/null 2>&1 || true
 cat <<'EOF' | kubectl apply -f -
@@ -126,7 +98,7 @@ EOF
 echo "waiting for Kata probe pod to complete"
 i=0
 PHASE=""
-while [ "$i" -lt 240 ]; do
+while [ "$i" -lt 360 ]; do
   PHASE=$(kubectl get pod kata-microvm-probe -n kata-e2e -o jsonpath='{.status.phase}' 2>/dev/null || true)
   if [ "$PHASE" = "Succeeded" ] || [ "$PHASE" = "Failed" ]; then
     break
@@ -138,11 +110,14 @@ done
 kubectl get pod kata-microvm-probe -n kata-e2e -o wide || true
 kubectl describe pod kata-microvm-probe -n kata-e2e || true
 kubectl logs kata-microvm-probe -n kata-e2e || true
+kubectl get nodes -l karpenter.sh/nodepool=hops-kata -o wide || true
 
 if [ "$PHASE" != "Succeeded" ]; then
   echo "FAIL: Kata probe pod did not complete successfully (phase=$PHASE)"
   kubectl get pods -n kata-system -o wide || true
   kubectl get ds,jobs -n kata-system || true
+  kubectl get nodepool,ec2nodeclass || true
+  kubectl describe nodepool hops-kata || true
   kubectl get events -n kata-e2e --sort-by=.lastTimestamp || true
   exit 1
 fi
@@ -151,11 +126,20 @@ RUNTIME_CLASS=$(kubectl get pod kata-microvm-probe -n kata-e2e -o jsonpath='{.sp
 POD_NODE=$(kubectl get pod kata-microvm-probe -n kata-e2e -o jsonpath='{.spec.nodeName}')
 GUEST_KERNEL=$(kubectl logs kata-microvm-probe -n kata-e2e | sed -n 's/^GUEST_KERNEL=//p' | tail -n 1)
 HOST_KERNEL=$(kubectl get node "$POD_NODE" -o jsonpath='{.status.nodeInfo.kernelVersion}')
+NODE_POOL=$(kubectl get node "$POD_NODE" -o jsonpath='{.metadata.labels.karpenter\\.sh/nodepool}')
+INSTANCE_TYPE=$(kubectl get node "$POD_NODE" -o jsonpath='{.metadata.labels.node\\.kubernetes\\.io/instance-type}')
 
 echo "RUNTIME_CLASS=$RUNTIME_CLASS"
 echo "POD_NODE=$POD_NODE"
+echo "NODE_POOL=$NODE_POOL"
+echo "INSTANCE_TYPE=$INSTANCE_TYPE"
 echo "HOST_KERNEL=$HOST_KERNEL"
 echo "GUEST_KERNEL=$GUEST_KERNEL"
+
+if [ "$NODE_POOL" != "hops-kata" ]; then
+  echo "FAIL: probe pod did not land on a hops-kata nested-virt node"
+  exit 1
+fi
 
 if [ "$RUNTIME_CLASS" != "kata-qemu-runtime-rs" ]; then
   echo "FAIL: probe pod runtimeClassName is not kata-qemu-runtime-rs"
@@ -188,10 +172,59 @@ _items = [
                 autoUpgrade.channel = "Rapid"
             }
             defaultConditions = ["Ready"]
-            timeoutSeconds = 7200
-            cleanupTimeoutSeconds = 2700
+            timeoutSeconds = 4800
+            cleanupTimeoutSeconds = 1500
+            setupTimeoutSeconds = 900
             skipDelete = False
             initResources = [
+                {
+                    apiVersion = "v1"
+                    kind = "Secret"
+                    metadata = {
+                        name = "provider-helm-aws"
+                        namespace = "crossplane-system"
+                    }
+                    data = {
+                        AWS_ACCESS_KEY_ID = base64.encode(_aws_access_key_id)
+                        AWS_SECRET_ACCESS_KEY = base64.encode(_aws_secret_access_key)
+                        AWS_SESSION_TOKEN = base64.encode(_aws_session_token)
+                    }
+                }
+                {
+                    apiVersion = "pkg.crossplane.io/v1beta1"
+                    kind = "DeploymentRuntimeConfig"
+                    metadata.name = "provider-helm-public-ecr"
+                    spec.deploymentTemplate.spec = {
+                        selector.matchLabels = {
+                            "pkg.crossplane.io/provider" = "provider-helm-public-ecr"
+                        }
+                        template.metadata.labels = {
+                            "pkg.crossplane.io/provider" = "provider-helm-public-ecr"
+                        }
+                        template.spec.containers = [
+                        {
+                            name = "package-runtime"
+                            env = [
+                                {
+                                    name = "AWS_ACCESS_KEY_ID"
+                                    valueFrom.secretKeyRef = {name = "provider-helm-aws", key = "AWS_ACCESS_KEY_ID"}
+                                }
+                                {
+                                    name = "AWS_SECRET_ACCESS_KEY"
+                                    valueFrom.secretKeyRef = {name = "provider-helm-aws", key = "AWS_SECRET_ACCESS_KEY"}
+                                }
+                                {
+                                    name = "AWS_SESSION_TOKEN"
+                                    valueFrom.secretKeyRef = {name = "provider-helm-aws", key = "AWS_SESSION_TOKEN"}
+                                }
+                                {name = "AWS_REGION", value = "us-east-1"}
+                                {name = "AWS_DEFAULT_REGION", value = "us-east-1"}
+                                {name = "AWS_EC2_METADATA_DISABLED", value = "true"}
+                            ]
+                        }
+                        ]
+                    }
+                }
                 {
                     apiVersion = "pkg.crossplane.io/v1"
                     kind = "Configuration"
@@ -283,6 +316,15 @@ _items = [
                     }
                 }
                 {
+                    apiVersion = "pkg.crossplane.io/v1"
+                    kind = "Provider"
+                    metadata.name = "crossplane-contrib-provider-helm"
+                    spec = {
+                        package = "xpkg.crossplane.io/crossplane-contrib/provider-helm:v1.6.0"
+                        runtimeConfigRef.name = "provider-helm-public-ecr"
+                    }
+                }
+                {
                     apiVersion = "aws.hops.ops.com.ai/v1alpha1"
                     kind = "EKSCluster"
                     metadata = {
@@ -307,6 +349,7 @@ _items = [
                         tags = {
                             e2etest = "true"
                             "test-run" = _now
+                            "github-run-id" = _github_run_id
                             repo = "https://github.com/hops-ops/kata-stack"
                         }
                         publicAccess = True
@@ -506,7 +549,7 @@ _items = [
                             }
                             spec = {
                                 backoffLimit = 1
-                                activeDeadlineSeconds = 3600
+                                activeDeadlineSeconds = 4200
                                 template = {
                                     spec = {
                                         serviceAccountName = "kata-e2e"
