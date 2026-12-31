@@ -82,15 +82,26 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
       - name: Configure AWS Credentials (OIDC)
+        id: aws-creds
         uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: arn:aws:iam::034489662075:role/hops-github-actions
           aws-region: us-east-2
           role-duration-seconds: 3600
+      - name: Ensure hops-janitor can assume hops-bot-readonly
+        id: ensure-janitor
+        continue-on-error: true
+        run: bash .github/scripts/ensure-hops-janitor-assume-readonly.sh
       - name: Delete leftover e2e-kata clusters and nodes
+        if: always() && steps.aws-creds.outcome == 'success'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash .github/scripts/leftover-cleanup.sh
+      - name: Fail if hops-janitor policy setup failed
+        if: always() && steps.ensure-janitor.outcome == 'failure'
+        run: |
+          echo "hops-janitor AssumeRole policy setup failed"
+          exit 1
 
   version-and-tag:
     name: Version and Tag

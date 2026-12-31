@@ -3,6 +3,7 @@
 # Skip a cluster when its github-run-id tag belongs to another workflow run
 # that is still in progress. The current run is already finished, so its
 # cluster is deleted even though this workflow is still running.
+# This cleanup never deletes IAM user hops-janitor or the hops-bot-readonly-assume policy.
 set -euo pipefail
 
 leftover_clusters() {
