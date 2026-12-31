@@ -87,6 +87,8 @@ jobs:
           role-to-assume: arn:aws:iam::034489662075:role/hops-github-actions
           aws-region: us-east-2
           role-duration-seconds: 3600
+      - name: Ensure hops-janitor can assume hops-bot-readonly
+        run: bash .github/scripts/ensure-hops-janitor-assume-readonly.sh
       - name: Delete leftover e2e-kata clusters and nodes
         env:
           GITHUB_TOKEN: ${{ github.token }}
